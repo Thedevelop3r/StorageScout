@@ -500,7 +500,7 @@ fn quick_wins(ui: &mut Ui, data: &ScanData, width: f32, actions: &mut Vec<UiActi
                                 actions.push(UiAction::EmptyRecycleBin(item.targets.clone()));
                             }
                         } else if theme::secondary_button(ui, "Select").clicked() {
-                            actions.push(UiAction::Select(item.targets.clone()));
+                            actions.push(UiAction::Select(item.selectable(&data.tree)));
                             actions.push(UiAction::Notify(format!(
                                 "Selected {} ({}). Delete it from the bar at the bottom.",
                                 item.title,

@@ -46,6 +46,19 @@ fn env_path(var: &str) -> Option<PathBuf> {
     std::env::var_os(var).map(PathBuf::from)
 }
 
+impl CleanupItem {
+    /// What "Select" adds to the selection: for a contents cleanup the items inside the
+    /// folders, never the folders themselves (deleting the selection removes items whole).
+    pub fn selectable(&self, tree: &FileTree) -> Vec<NodeId> {
+        let live = self.targets.iter().copied().filter(|&t| !tree.is_gone(t));
+        match self.kind {
+            CleanKind::Whole => live.collect(),
+            CleanKind::Contents => live.flat_map(|t| tree.children(t)).collect(),
+            CleanKind::RecycleBin => Vec::new(),
+        }
+    }
+}
+
 /// Build all cleanup suggestions for a scanned tree.
 pub fn suggestions(tree: &FileTree) -> Vec<CleanupItem> {
     let mut items: Vec<CleanupItem> = Vec::new();
@@ -454,4 +467,30 @@ pub fn suggestions(tree: &FileTree) -> Vec<CleanupItem> {
 
     items.sort_by(|a, b| a.group.cmp(b.group).then(b.size.cmp(&a.size)));
     items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::tree::tests::sample_tree;
+
+    #[test]
+    fn selecting_a_contents_cleanup_selects_what_is_inside() {
+        let t = sample_tree();
+        let root = t.roots[0];
+        let sub = t.children(root).next().unwrap();
+        let item = |kind| CleanupItem {
+            group: "g",
+            title: "t".into(),
+            description: "d",
+            risk: Risk::Safe,
+            kind,
+            targets: vec![sub],
+            size: 0,
+        };
+        let inside: Vec<NodeId> = t.children(sub).collect();
+        assert_eq!(item(CleanKind::Contents).selectable(&t), inside);
+        assert_eq!(item(CleanKind::Whole).selectable(&t), vec![sub]);
+        assert!(item(CleanKind::RecycleBin).selectable(&t).is_empty());
+    }
 }

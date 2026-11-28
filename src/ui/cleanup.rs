@@ -107,7 +107,7 @@ pub fn show(ui: &mut Ui, st: &mut CleanupState, ctx: &mut Ctx) {
                                             )
                                             .clicked()
                                     {
-                                        ctx.actions.push(UiAction::Select(live.clone()));
+                                        ctx.actions.push(UiAction::Select(item.selectable(tree)));
                                     }
                                     let open = st.expanded == Some(i);
                                     if ui
