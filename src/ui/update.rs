@@ -384,7 +384,7 @@ impl Updater {
                     .link(RichText::new("Full release notes on GitHub").color(p.accent_text))
                     .clicked()
                 {
-                    let _ = open::that(&release.page);
+                    let _ = open::that(update::project_page(&release.page));
                 }
                 ui.add_space(14.0);
 
@@ -494,7 +494,7 @@ impl Updater {
                                  Download the new version from GitHub."
                             });
                             if r.clicked() && !self.demo {
-                                let _ = open::that(&release.page);
+                                let _ = open::that(update::project_page(&release.page));
                                 close = true;
                             }
                         } else {

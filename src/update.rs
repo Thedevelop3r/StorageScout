@@ -132,6 +132,21 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
+/// `url` if it is a page of this project on GitHub, otherwise the project's releases page.
+/// Links from the API are opened with the system handler, so nothing else is let through.
+pub fn project_page(url: &str) -> String {
+    let base = format!("https://github.com/{REPO}/");
+    let safe = url.starts_with(&base)
+        && url.chars().all(|c| {
+            c.is_ascii_graphic() && !matches!(c, '"' | '<' | '>' | '\\' | '^' | '`' | '|')
+        });
+    if safe {
+        url.to_owned()
+    } else {
+        format!("{base}releases")
+    }
+}
+
 fn download_prefix() -> String {
     format!("https://github.com/{REPO}/releases/download/")
 }
@@ -193,7 +208,7 @@ fn release_from_api(api: ApiRelease) -> Result<Option<Release>, String> {
         installer: find(&format!("StorageScout-Setup-{version}-x64.exe"))?,
         sums: find("SHA256SUMS.txt")?,
         notes: api.body.unwrap_or_default(),
-        page: api.html_url,
+        page: project_page(&api.html_url),
         published: api
             .published_at
             .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
@@ -675,6 +690,20 @@ mod tests {
         let mut draft = api("v999.0.0", &download_prefix());
         draft.draft = true;
         assert!(release_from_api(draft).unwrap().is_none());
+    }
+
+    #[test]
+    fn release_page_links_stay_on_the_project() {
+        let releases = format!("https://github.com/{REPO}/releases");
+        let tag = format!("{releases}/tag/v1.2.3");
+        assert_eq!(project_page(&tag), tag);
+        assert_eq!(project_page("https://evil.example/x"), releases);
+        assert_eq!(project_page(r"C:\Windows\System32\calc.exe"), releases);
+        assert_eq!(
+            project_page(&format!("https://github.com/{REPO}x/y")),
+            releases
+        );
+        assert_eq!(project_page(&format!("{releases} \"&calc")), releases);
     }
 
     #[test]
