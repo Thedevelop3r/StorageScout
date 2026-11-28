@@ -8,6 +8,17 @@ use crate::model::Category;
 use crate::system::programs::Program;
 use crate::ui::ScanData;
 
+/// A text value made safe for spreadsheets: values starting with `=`, `+`, `-`, `@`, tab or
+/// carriage return would run as formulas in Excel and similar programs, so they get a leading
+/// apostrophe.
+fn cell(s: &str) -> String {
+    if s.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{s}")
+    } else {
+        s.to_owned()
+    }
+}
+
 pub fn export_files_csv(data: &ScanData, path: &Path, limit: usize) -> Result<usize, String> {
     let mut w = csv::Writer::from_path(path).map_err(|e| e.to_string())?;
     w.write_record(["path", "size_bytes", "size", "category", "modified"])
@@ -23,7 +34,7 @@ pub fn export_files_csv(data: &ScanData, path: &Path, limit: usize) -> Result<us
     {
         let node = tree.get(id);
         w.write_record([
-            tree.path(id).to_string_lossy().as_ref(),
+            cell(&tree.path(id).to_string_lossy()).as_str(),
             &node.size.to_string(),
             &super::format::size(node.size),
             node.category.label(),
@@ -51,7 +62,7 @@ pub fn export_folders_csv(data: &ScanData, path: &Path, limit: usize) -> Result<
     {
         let node = tree.get(id);
         w.write_record([
-            tree.path(id).to_string_lossy().as_ref(),
+            cell(&tree.path(id).to_string_lossy()).as_str(),
             &node.size.to_string(),
             &super::format::size(node.size),
             &node.files.to_string(),
@@ -79,17 +90,19 @@ pub fn export_programs_csv(programs: &[Program], path: &Path) -> Result<usize, S
     .map_err(|e| e.to_string())?;
     for p in programs {
         w.write_record([
-            p.name.as_str(),
-            &p.version,
-            &p.publisher,
+            cell(&p.name).as_str(),
+            &cell(&p.version),
+            &cell(&p.publisher),
             &p.install_date_display(),
             &p.estimated_size.to_string(),
             p.source.label(),
-            &p.install_location
-                .as_ref()
-                .map(|l| l.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            p.uninstall_string.as_deref().unwrap_or_default(),
+            &cell(
+                &p.install_location
+                    .as_ref()
+                    .map(|l| l.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            ),
+            &cell(p.uninstall_string.as_deref().unwrap_or_default()),
         ])
         .map_err(|e| e.to_string())?;
     }
@@ -201,4 +214,18 @@ pub fn export_summary_json(data: &ScanData, path: &Path) -> Result<(), String> {
     };
     let json = serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())?;
     std::fs::write(path, json).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formulas_are_not_exported_as_formulas() {
+        assert_eq!(cell("=HYPERLINK(\"x\")"), "'=HYPERLINK(\"x\")");
+        assert_eq!(cell("+1"), "'+1");
+        assert_eq!(cell("@SUM(A1)"), "'@SUM(A1)");
+        assert_eq!(cell(r"C:\data\=a.txt"), r"C:\data\=a.txt");
+        assert_eq!(cell("Program"), "Program");
+    }
 }
