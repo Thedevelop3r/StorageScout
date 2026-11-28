@@ -102,6 +102,13 @@ impl DupJob {
     }
 }
 
+impl Drop for DupJob {
+    /// A search nobody waits for any more (a new scan started) stops reading files.
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
 fn find_duplicates(candidates: Vec<(NodeId, PathBuf, u64)>, p: &DupProgress) -> Vec<DupGroup> {
     // Stage 1: partial hash (first + last 64 KiB).
     p.stage.store(1, Ordering::Relaxed);
