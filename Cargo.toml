@@ -6,14 +6,12 @@ authors = ["Bilal Amjad"]
 description = "Scan every drive, file and program on your PC, see what uses space, and clean up safely."
 license = "MIT"
 repository = "https://github.com/Thedevelop3r/StorageScout"
-homepage = "https://github.com/Thedevelop3r/StorageScout"
 readme = "README.md"
 keywords = ["disk-usage", "disk-analyzer", "cleanup", "egui", "windows"]
 categories = ["filesystem", "gui"]
 
 [dependencies]
 chrono = "0.4.45"
-crossbeam-channel = "0.5.17"
 csv = "1.4.0"
 eframe = "0.37.0"
 egui = "0.37.0"
