@@ -19,7 +19,7 @@ pub fn reveal(path: &Path) -> Result<(), String> {
     {
         use std::os::windows::process::CommandExt;
         let arg = format!("/select,\"{}\"", path.display());
-        Command::new("explorer")
+        Command::new(windows_dir().join("explorer.exe"))
             .raw_arg(arg)
             .spawn()
             .map(|_| ())
@@ -468,21 +468,91 @@ pub fn empty_recycle_bin(root: &Path) -> Result<bool, String> {
 }
 
 /// Run an uninstaller command line taken from the registry.
+///
+/// The uninstaller is started directly when its program can be found; only command lines
+/// that cannot be split that way go through `cmd.exe`, always by its full path.
 pub fn run_uninstaller(command_line: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        Command::new("cmd")
-            .raw_arg(format!("/C \"{command_line}\""))
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        const ERROR_ELEVATION_REQUIRED: i32 = 740;
+        let via_cmd = || {
+            Command::new(windows_dir().join(r"System32\cmd.exe"))
+                .raw_arg(format!("/C \"{command_line}\""))
+                .spawn()
+        };
+        let result = match split_command_line(command_line) {
+            Some((program, args)) => match Command::new(program).raw_arg(args).spawn() {
+                // cmd.exe shows the administrator prompt for uninstallers that need it.
+                Err(e) if e.raw_os_error() == Some(ERROR_ELEVATION_REQUIRED) => via_cmd(),
+                other => other,
+            },
+            None => via_cmd(),
+        };
+        result.map(|_| ()).map_err(|e| e.to_string())
     }
     #[cfg(not(windows))]
     {
         let _ = command_line;
         Err("Uninstalling is only supported on Windows".into())
     }
+}
+
+/// The Windows folder, from `%SystemRoot%`.
+#[cfg(windows)]
+fn windows_dir() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+}
+
+/// Replace `%NAME%` with the value of the environment variable (unknown names are kept).
+#[cfg(windows)]
+fn expand_env(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(start) = rest.find('%') {
+        let Some(len) = rest[start + 1..].find('%') else {
+            break;
+        };
+        let name = &rest[start + 1..start + 1 + len];
+        out.push_str(&rest[..start]);
+        match std::env::var(name) {
+            Ok(v) if !name.is_empty() => out.push_str(&v),
+            _ => out.push_str(&rest[start..start + len + 2]),
+        }
+        rest = &rest[start + len + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Split an uninstall command line into an existing program and its arguments:
+/// `"C:\Program Files\App\unins000.exe" /SILENT`, `C:\App\uninst.exe /S` or
+/// `MsiExec.exe /X{GUID}` (looked up in System32).
+#[cfg(windows)]
+fn split_command_line(command_line: &str) -> Option<(PathBuf, String)> {
+    let line = command_line.trim();
+    let (program, args) = if let Some(quoted) = line.strip_prefix('"') {
+        let end = quoted.find('"')?;
+        (&quoted[..end], &quoted[end + 1..])
+    } else {
+        // The first ".exe" that ends a word: paths without quotes may contain spaces.
+        let lower = line.to_ascii_lowercase();
+        let end = lower
+            .match_indices(".exe")
+            .map(|(i, _)| i + 4)
+            .find(|&e| e == line.len() || line[e..].starts_with(' '))?;
+        (&line[..end], &line[end..])
+    };
+    let program = PathBuf::from(expand_env(program.trim()));
+    let program = if program.components().count() == 1 {
+        windows_dir().join("System32").join(program)
+    } else {
+        program
+    };
+    (program.is_absolute() && program.is_file()).then(|| (program, args.trim().to_owned()))
 }
 
 /// Open the system "Apps & features" settings page.
@@ -543,6 +613,31 @@ mod tests {
         assert!(rb.is_ok(), "{rb:?}");
         assert!(!a.exists() && !b.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn splits_uninstall_command_lines() {
+        let msiexec = windows_dir().join(r"System32\msiexec.exe");
+        let msi = msiexec.to_string_lossy().to_lowercase();
+        let split =
+            |s: &str| split_command_line(s).map(|(p, a)| (p.to_string_lossy().to_lowercase(), a));
+        assert_eq!(
+            split("MsiExec.exe /X{1234}"),
+            Some((msi.clone(), "/X{1234}".into()))
+        );
+        assert_eq!(
+            split(&format!("\"{}\" /x {{1}}", msiexec.display())),
+            Some((msi.clone(), "/x {1}".into()))
+        );
+        assert_eq!(
+            split(r"%SystemRoot%\System32\msiexec.exe /I x"),
+            Some((msi, "/I x".into()))
+        );
+        // Programs that cannot be found go through cmd.exe instead.
+        assert_eq!(split(r"C:\Nope\uninstall.exe /S"), None);
+        assert_eq!(split("rundll32 shell32.dll,Control_RunDLL"), None);
+        assert_eq!(expand_env(r"%NO_SUCH_VAR_X%\a"), r"%NO_SUCH_VAR_X%\a");
     }
 
     #[test]
