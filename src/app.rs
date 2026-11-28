@@ -513,17 +513,19 @@ impl StorageScoutApp {
         for o in outcomes {
             let before = data.tree.get(o.target.id).size;
             if o.target.contents_only {
-                let kids: Vec<NodeId> = data.tree.children(o.target.id).collect();
+                // Only what was actually removed: a folder that could not be emptied at all
+                // (protected, unreadable) keeps every child.
+                let removed: std::collections::HashSet<&str> =
+                    o.removed_children.iter().map(String::as_str).collect();
+                let kids: Vec<NodeId> = data
+                    .tree
+                    .children(o.target.id)
+                    .filter(|&k| removed.contains(&*data.tree.get(k).name))
+                    .collect();
                 for k in kids {
-                    if !o
-                        .kept_children
-                        .iter()
-                        .any(|n| **n == *data.tree.get(k).name)
-                    {
-                        data.tree.mark_deleted(k);
-                    }
+                    data.tree.mark_deleted(k);
                 }
-                freed += before - data.tree.get(o.target.id).size;
+                freed += before.saturating_sub(data.tree.get(o.target.id).size);
             } else if o.result.is_ok() {
                 data.tree.mark_deleted(o.target.id);
                 freed += before;

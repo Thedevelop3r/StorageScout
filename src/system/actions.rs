@@ -291,8 +291,9 @@ pub struct DeleteTarget {
 pub struct DeleteOutcome {
     pub target: DeleteTarget,
     pub result: Result<(), String>,
-    /// For contents-only targets: the children that could not be removed (by name).
-    pub kept_children: Vec<String>,
+    /// For contents-only targets: the children that were removed (by name). Only these may
+    /// be marked deleted, whatever `result` says.
+    pub removed_children: Vec<String>,
 }
 
 /// A delete batch running on a background thread.
@@ -312,7 +313,7 @@ impl DeleteJob {
         std::thread::spawn(move || {
             let mut outcomes = Vec::with_capacity(targets.len());
             for t in targets {
-                let (result, kept) = if t.contents_only {
+                let (result, removed) = if t.contents_only {
                     delete_contents(&t.path, mode)
                 } else {
                     (delete_one(&t.path, mode), Vec::new())
@@ -320,7 +321,7 @@ impl DeleteJob {
                 outcomes.push(DeleteOutcome {
                     target: t,
                     result,
-                    kept_children: kept,
+                    removed_children: removed,
                 });
                 d.fetch_add(1, Ordering::Relaxed);
                 ctx.request_repaint();
@@ -353,16 +354,26 @@ fn delete_one(path: &Path, mode: DeleteMode) -> Result<(), String> {
         DeleteMode::RecycleBin => trash::delete(path).map_err(|e| e.to_string()),
         DeleteMode::Permanent => {
             let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-            if meta.is_dir() {
-                std::fs::remove_dir_all(path).map_err(|e| e.to_string())
-            } else {
-                std::fs::remove_file(path).map_err(|e| e.to_string())
-            }
+            remove_entry(path, Some(meta.file_type()))
         }
     }
 }
 
-/// Delete everything inside a folder. Returns the names of children that failed (in use etc).
+/// Remove a single entry without following links: a link to a folder removes only the link.
+fn remove_entry(path: &Path, file_type: Option<std::fs::FileType>) -> Result<(), String> {
+    match file_type {
+        Some(t) if t.is_dir() => std::fs::remove_dir_all(path),
+        // A directory symlink or junction is removed with `remove_dir` on Windows.
+        Some(t) if t.is_symlink() => {
+            std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path))
+        }
+        _ => std::fs::remove_file(path),
+    }
+    .map_err(|e| e.to_string())
+}
+
+/// Delete everything inside a folder. Returns the names of the children that were removed;
+/// the result is an error if any child could not be removed (in use, protected, ...).
 fn delete_contents(path: &Path, mode: DeleteMode) -> (Result<(), String>, Vec<String>) {
     if let Some(reason) = contents_protection_reason(path) {
         return (Err(format!("protected: {reason}")), Vec::new());
@@ -371,36 +382,42 @@ fn delete_contents(path: &Path, mode: DeleteMode) -> (Result<(), String>, Vec<St
         Ok(e) => e,
         Err(e) => return (Err(e.to_string()), Vec::new()),
     };
-    let mut kept = Vec::new();
+    let mut removed = Vec::new();
+    let mut failed = 0usize;
     let mut last_err = None;
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e) => {
+                failed += 1;
+                last_err = Some(e.to_string());
+                continue;
+            }
+        };
         let p = entry.path();
-        if let Some(reason) = protection_reason(&p) {
-            kept.push(entry.file_name().to_string_lossy().into_owned());
-            last_err = Some(format!("protected: {reason}"));
-            continue;
-        }
-        let r = match mode {
-            DeleteMode::RecycleBin => trash::delete(&p).map_err(|e| e.to_string()),
-            DeleteMode::Permanent => match entry.file_type() {
-                Ok(t) if t.is_dir() => std::fs::remove_dir_all(&p).map_err(|e| e.to_string()),
-                _ => std::fs::remove_file(&p).map_err(|e| e.to_string()),
+        let r = match protection_reason(&p) {
+            Some(reason) => Err(format!("protected: {reason}")),
+            None => match mode {
+                DeleteMode::RecycleBin => trash::delete(&p).map_err(|e| e.to_string()),
+                DeleteMode::Permanent => remove_entry(&p, entry.file_type().ok()),
             },
         };
-        if let Err(e) = r {
-            kept.push(entry.file_name().to_string_lossy().into_owned());
-            last_err = Some(e);
+        match r {
+            Ok(()) => removed.push(entry.file_name().to_string_lossy().into_owned()),
+            Err(e) => {
+                failed += 1;
+                last_err = Some(e);
+            }
         }
     }
     match last_err {
-        Some(e) if !kept.is_empty() => (
+        Some(e) => (
             Err(format!(
-                "{} item(s) could not be removed (in use?): {e}",
-                kept.len()
+                "{failed} item(s) could not be removed (in use?): {e}"
             )),
-            kept,
+            removed,
         ),
-        _ => (Ok(()), kept),
+        None => (Ok(()), removed),
     }
 }
 
@@ -450,11 +467,17 @@ mod tests {
         assert!(delete_one(&dir.join("gone.txt"), DeleteMode::Permanent).is_ok());
         assert!(!dir.join("gone.txt").exists());
 
-        let (r, kept) = delete_contents(&dir.join("keep"), DeleteMode::Permanent);
+        let (r, removed) = delete_contents(&dir.join("keep"), DeleteMode::Permanent);
         assert!(r.is_ok());
-        assert!(kept.is_empty());
+        let mut removed = removed;
+        removed.sort();
+        assert_eq!(removed, vec!["a.txt".to_owned(), "inner".to_owned()]);
         assert!(dir.join("keep").exists());
         assert_eq!(std::fs::read_dir(dir.join("keep")).unwrap().count(), 0);
+        // A folder that cannot be read reports that nothing was removed.
+        let (r, removed) = delete_contents(&dir.join("missing"), DeleteMode::Permanent);
+        assert!(r.is_err());
+        assert!(removed.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
