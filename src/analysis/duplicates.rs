@@ -65,8 +65,15 @@ impl DupJob {
                 j += 1;
             }
             if j - i >= 2 {
-                for &id in &ids[i..j] {
-                    candidates.push((id, tree.path(id), size));
+                // The same path twice (overlapping scan roots) is one file, never a duplicate.
+                let mut seen = std::collections::HashSet::new();
+                let group: Vec<(NodeId, PathBuf, u64)> = ids[i..j]
+                    .iter()
+                    .map(|&id| (id, tree.path(id), size))
+                    .filter(|(_, p, _)| seen.insert(crate::system::actions::normalized(p)))
+                    .collect();
+                if group.len() >= 2 {
+                    candidates.extend(group);
                 }
             }
             i = j;

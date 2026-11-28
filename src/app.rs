@@ -402,11 +402,10 @@ impl StorageScoutApp {
                 expected += d.used();
             }
         }
-        for r in &self.custom_roots {
-            if !roots.iter().any(|x| r.starts_with(x)) {
-                roots.push(r.clone());
-            }
-        }
+        roots.extend(self.custom_roots.iter().cloned());
+        // Overlapping roots would list the same files twice, and the duplicate finder would
+        // then offer a file as a duplicate of itself.
+        let roots = prune_roots(roots);
         if roots.is_empty() {
             self.notify("Select at least one drive or folder to scan.");
             return;
@@ -544,6 +543,8 @@ impl StorageScoutApp {
             .collect();
         let mut targets = Vec::new();
         let mut protected = Vec::new();
+        // Two nodes with the same path are the same file on disk: delete it once at most.
+        let mut seen_paths = std::collections::HashSet::new();
         for &id in &set {
             let mut p = tree.get(id).parent;
             let mut covered = false;
@@ -558,6 +559,9 @@ impl StorageScoutApp {
                 continue;
             }
             let path = tree.path(id);
+            if !seen_paths.insert(actions::normalized(&path)) {
+                continue;
+            }
             let contents = contents_only && tree.get(id).is_dir;
             let reason = if contents {
                 actions::contents_protection_reason(&path)
@@ -1325,6 +1329,30 @@ fn selection_view(ui: &mut Ui, ctx: &mut Ctx) {
     }
 }
 
+/// Make the roots absolute and drop every root that is inside (or equal to) another one,
+/// whatever order they were added in.
+fn prune_roots(roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    let roots: Vec<(PathBuf, String)> = roots
+        .into_iter()
+        .map(|r| {
+            let abs = std::path::absolute(&r).unwrap_or(r);
+            let key = actions::normalized(&abs);
+            (abs, key)
+        })
+        .collect();
+    let mut out: Vec<PathBuf> = Vec::new();
+    for (i, (path, key)) in roots.iter().enumerate() {
+        let covered = roots.iter().enumerate().any(|(j, (_, other))| {
+            // An equal root is kept once (the first one); a nested root is always dropped.
+            j != i && actions::is_at_or_below(key, other) && (key != other || j < i)
+        });
+        if !covered {
+            out.push(path.clone());
+        }
+    }
+    out
+}
+
 fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
     let norm = |p: &std::path::Path| {
         p.to_string_lossy()
@@ -1376,5 +1404,35 @@ impl eframe::App for StorageScoutApp {
         self.update_events(ui.ctx(), events);
         let events = self.updater.consent_dialog(ui, &mut self.settings);
         self.update_events(ui.ctx(), events);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_and_repeated_roots_are_scanned_once() {
+        let base = std::env::temp_dir().join("storagescout_roots");
+        let inner = base.join("a").join("b");
+        let outer = base.join("a");
+        let other = base.join("c");
+        // The inner folder first: the order roots are added in must not matter.
+        let roots = prune_roots(vec![
+            inner.clone(),
+            outer.clone(),
+            other.clone(),
+            outer.clone(),
+        ]);
+        assert_eq!(roots, vec![outer.clone(), other]);
+        #[cfg(windows)]
+        {
+            let upper = PathBuf::from(outer.to_string_lossy().to_uppercase());
+            assert_eq!(prune_roots(vec![inner, upper.clone(), outer]), vec![upper]);
+            assert_eq!(
+                prune_roots(vec![PathBuf::from(r"C:\Users"), PathBuf::from(r"C:\")]),
+                vec![PathBuf::from(r"C:\")]
+            );
+        }
     }
 }

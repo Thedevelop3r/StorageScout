@@ -47,7 +47,7 @@ pub fn reveal(path: &Path) -> Result<(), String> {
 
 /// Normalised form of a path for comparisons: verbatim prefixes removed, on Windows also
 /// lowercase with backslashes, and without a trailing separator.
-fn normalized(path: &Path) -> String {
+pub(crate) fn normalized(path: &Path) -> String {
     let s = path.to_string_lossy();
     #[cfg(windows)]
     {
@@ -73,7 +73,7 @@ fn normalized(path: &Path) -> String {
 }
 
 /// `path` equals `base` or lies inside it (both normalised).
-fn is_at_or_below(path: &str, base: &str) -> bool {
+pub(crate) fn is_at_or_below(path: &str, base: &str) -> bool {
     let sep = if cfg!(windows) { '\\' } else { '/' };
     path == base
         || path
