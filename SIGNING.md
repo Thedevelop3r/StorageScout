@@ -34,7 +34,7 @@ changed. If you prefer, build StorageScout yourself from source (see the [README
 In PowerShell:
 
 ```powershell
-Get-AuthenticodeSignature .\StorageScout-Setup-1.0.1-x64.exe | Format-List Status, SignerCertificate, TimeStamperCertificate
+Get-AuthenticodeSignature .\StorageScout-Setup-1.0.2-x64.exe | Format-List Status, SignerCertificate, TimeStamperCertificate
 ```
 
 `Status` is `UnknownError` ("root certificate which is not trusted"); that is expected for a
@@ -42,7 +42,7 @@ self-signed certificate. Check that `SignerCertificate` shows the SHA-1 thumbpri
 can also compare file hashes with `SHA256SUMS.txt` from the release:
 
 ```powershell
-Get-FileHash .\StorageScout-Setup-1.0.1-x64.exe -Algorithm SHA256
+Get-FileHash .\StorageScout-Setup-1.0.2-x64.exe -Algorithm SHA256
 ```
 
 ## Trusting the certificate (optional)
