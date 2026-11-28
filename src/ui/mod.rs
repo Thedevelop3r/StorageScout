@@ -40,6 +40,8 @@ pub struct ScanData {
     pub roots: Vec<PathBuf>,
     /// Bumped whenever the tree changes (deletions), so views can refresh caches.
     pub generation: u64,
+    /// Fictional demo data: nothing in the tree exists on disk.
+    pub demo: bool,
 }
 
 /// What a view asks the app to do; processed after the frame.

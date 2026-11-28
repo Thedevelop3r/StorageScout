@@ -832,6 +832,7 @@ pub fn scan_data() -> (Vec<DriveInfo>, ScanData, Vec<DupGroup>) {
         cancelled: false,
         roots: vec![PathBuf::from("C:\\"), PathBuf::from("D:\\")],
         generation: 1,
+        demo: true,
     };
     (drives, data, dups)
 }

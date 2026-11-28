@@ -489,6 +489,7 @@ impl StorageScoutApp {
                 cancelled: r.cancelled,
                 roots: r.roots,
                 generation,
+                demo: false,
             });
             self.scan = None;
             self.refresh_drives();

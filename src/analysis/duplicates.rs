@@ -1,4 +1,4 @@
-//! Duplicate file detection: size -> partial hash -> full hash.
+//! Duplicate file detection: size -> partial hash -> full hash (128-bit xxHash3).
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -107,7 +107,7 @@ fn find_duplicates(candidates: Vec<(NodeId, PathBuf, u64)>, p: &DupProgress) -> 
     p.stage.store(1, Ordering::Relaxed);
     p.total.store(candidates.len() as u64, Ordering::Relaxed);
     p.done.store(0, Ordering::Relaxed);
-    let partial: Vec<(NodeId, PathBuf, u64, u64)> = candidates
+    let partial: Vec<(NodeId, PathBuf, u64, u128)> = candidates
         .into_par_iter()
         .filter_map(|(id, path, size)| {
             if p.cancel.load(Ordering::Relaxed) {
@@ -119,11 +119,11 @@ fn find_duplicates(candidates: Vec<(NodeId, PathBuf, u64)>, p: &DupProgress) -> 
         })
         .collect();
 
-    let mut by_key: HashMap<(u64, u64), Vec<(NodeId, PathBuf)>> = HashMap::new();
+    let mut by_key: HashMap<(u64, u128), Vec<(NodeId, PathBuf)>> = HashMap::new();
     for (id, path, size, h) in partial {
         by_key.entry((size, h)).or_default().push((id, path));
     }
-    type Group = ((u64, u64), Vec<(NodeId, PathBuf)>);
+    type Group = ((u64, u128), Vec<(NodeId, PathBuf)>);
     let survivors: Vec<Group> = by_key.into_iter().filter(|(_, v)| v.len() >= 2).collect();
 
     // Stage 2: full hash for files bigger than what the partial hash already covered.
@@ -146,7 +146,7 @@ fn find_duplicates(candidates: Vec<(NodeId, PathBuf, u64)>, p: &DupProgress) -> 
                     ids: files.into_iter().map(|f| f.0).collect(),
                 }];
             }
-            let mut by_full: HashMap<u64, Vec<NodeId>> = HashMap::new();
+            let mut by_full: HashMap<u128, Vec<NodeId>> = HashMap::new();
             for (id, path) in files {
                 if p.cancel.load(Ordering::Relaxed) {
                     break;
@@ -166,7 +166,7 @@ fn find_duplicates(candidates: Vec<(NodeId, PathBuf, u64)>, p: &DupProgress) -> 
     groups
 }
 
-fn hash_partial(path: &Path, size: u64) -> std::io::Result<u64> {
+fn hash_partial(path: &Path, size: u64) -> std::io::Result<u128> {
     let mut f = File::open(path)?;
     let mut h = Xxh3::new();
     let mut buf = vec![0u8; PARTIAL];
@@ -180,10 +180,10 @@ fn hash_partial(path: &Path, size: u64) -> std::io::Result<u64> {
         let n = read_up_to(&mut f, &mut buf)?;
         h.update(&buf[..n]);
     }
-    Ok(h.digest())
+    Ok(h.digest128())
 }
 
-fn hash_full(path: &Path, p: &DupProgress) -> std::io::Result<u64> {
+fn hash_full(path: &Path, p: &DupProgress) -> std::io::Result<u128> {
     let mut f = File::open(path)?;
     let mut h = Xxh3::new();
     let mut buf = vec![0u8; 1024 * 1024];
@@ -198,7 +198,22 @@ fn hash_full(path: &Path, p: &DupProgress) -> std::io::Result<u64> {
         h.update(&buf[..n]);
         p.done.fetch_add(n as u64, Ordering::Relaxed);
     }
-    Ok(h.digest())
+    Ok(h.digest128())
+}
+
+/// True if the file of `id` still has the size and modification time seen by the scan, so
+/// an earlier duplicate search still describes it.
+pub fn unchanged_since_scan(tree: &FileTree, id: NodeId) -> bool {
+    let n = tree.get(id);
+    std::fs::symlink_metadata(tree.path(id)).is_ok_and(|m| {
+        let modified = m
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        m.is_file() && m.len() == n.size && modified == n.modified
+    })
 }
 
 fn read_up_to(f: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -245,6 +260,24 @@ mod tests {
         let mut big_group = groups.iter().find(|g| g.size > 5).unwrap().ids.clone();
         big_group.sort();
         assert_eq!(big_group, vec![0, 1]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn notices_files_changed_since_the_scan() {
+        let dir = std::env::temp_dir().join(format!("storagescout_dupchg_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.bin"), b"same").unwrap();
+        let progress = crate::scanner::Progress::default();
+        let mut tree = FileTree::default();
+        tree.add_root(crate::scanner::scan_for_test(&dir, &progress));
+        let a = tree.find_path(&dir.join("a.bin")).unwrap();
+        assert!(unchanged_since_scan(&tree, a));
+        fs::write(dir.join("a.bin"), b"different size").unwrap();
+        assert!(!unchanged_since_scan(&tree, a));
+        fs::remove_file(dir.join("a.bin")).unwrap();
+        assert!(!unchanged_since_scan(&tree, a));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

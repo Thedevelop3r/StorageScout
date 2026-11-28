@@ -128,36 +128,14 @@ pub fn show(ui: &mut Ui, st: &mut DuplicatesState, ctx: &mut Ctx) {
             .on_hover_text("Keeps the most recently modified copy of each file")
             .clicked()
         {
-            let mut ids = Vec::new();
-            for g in &live {
-                let mut copies: Vec<_> = g
-                    .ids
-                    .iter()
-                    .copied()
-                    .filter(|&id| !tree.is_gone(id))
-                    .collect();
-                copies.sort_by_key(|&id| std::cmp::Reverse(tree.get(id).modified));
-                ids.extend(copies.into_iter().skip(1));
-            }
-            ctx.actions.push(UiAction::Select(ids));
+            select_all_but_one(data, &live, true, ctx.actions);
         }
         if ui
             .button("☑ Select all but oldest")
             .on_hover_text("Keeps the original (oldest) copy")
             .clicked()
         {
-            let mut ids = Vec::new();
-            for g in &live {
-                let mut copies: Vec<_> = g
-                    .ids
-                    .iter()
-                    .copied()
-                    .filter(|&id| !tree.is_gone(id))
-                    .collect();
-                copies.sort_by_key(|&id| tree.get(id).modified);
-                ids.extend(copies.into_iter().skip(1));
-            }
-            ctx.actions.push(UiAction::Select(ids));
+            select_all_but_one(data, &live, false, ctx.actions);
         }
     });
     ui.separator();
@@ -212,5 +190,46 @@ pub fn show(ui: &mut Ui, st: &mut DuplicatesState, ctx: &mut Ctx) {
         ui.label(
             RichText::new("No duplicates found 🎉").color(Color32::from_rgb(0x50, 0xB0, 0x70)),
         );
+    }
+}
+
+/// Select every copy but one (the newest or the oldest) in each group. Groups where any
+/// copy changed on disk since the scan are skipped: the search no longer describes them.
+fn select_all_but_one(
+    data: &super::ScanData,
+    groups: &[&DupGroup],
+    keep_newest: bool,
+    actions: &mut Vec<UiAction>,
+) {
+    let tree = &data.tree;
+    let mut ids = Vec::new();
+    let mut skipped = 0usize;
+    for g in groups {
+        let mut copies: Vec<_> = g
+            .ids
+            .iter()
+            .copied()
+            .filter(|&id| !tree.is_gone(id))
+            .collect();
+        if !data.demo
+            && !copies
+                .iter()
+                .all(|&id| crate::analysis::duplicates::unchanged_since_scan(tree, id))
+        {
+            skipped += 1;
+            continue;
+        }
+        if keep_newest {
+            copies.sort_by_key(|&id| std::cmp::Reverse(tree.get(id).modified));
+        } else {
+            copies.sort_by_key(|&id| tree.get(id).modified);
+        }
+        ids.extend(copies.into_iter().skip(1));
+    }
+    actions.push(UiAction::Select(ids));
+    if skipped > 0 {
+        actions.push(UiAction::Notify(format!(
+            "Skipped {skipped} group(s) whose files changed since the scan. Scan again and search for duplicates again to include them."
+        )));
     }
 }

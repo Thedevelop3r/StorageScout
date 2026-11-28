@@ -120,6 +120,12 @@ impl ScanHandle {
     }
 }
 
+/// Scan one folder on the calling thread (tests only).
+#[cfg(test)]
+pub fn scan_for_test(root: &std::path::Path, progress: &Progress) -> crate::model::tree::TempDir {
+    walker::scan_root(root, progress, &Mutex::new(Vec::new()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
