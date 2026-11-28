@@ -50,6 +50,7 @@ impl Builder {
             name: name.into(),
             size,
             modified: self.days_ago(age_lo, age_hi),
+            lossy: false,
         }
     }
 
@@ -791,6 +792,7 @@ pub fn scan_data() -> (Vec<DriveInfo>, ScanData, Vec<DupGroup>) {
                 name: f.name.clone(),
                 size: f.size,
                 modified: f.modified,
+                lossy: false,
             }));
         }
     }

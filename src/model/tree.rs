@@ -28,6 +28,9 @@ pub struct Node {
     pub deleted: bool,
     /// Directory could not be (fully) read.
     pub error: bool,
+    /// The name on disk is not valid Unicode, so `name` (and any path built from it) is only
+    /// an approximation and must not be used to change files.
+    pub lossy: bool,
 }
 
 impl Node {
@@ -104,6 +107,22 @@ impl FileTree {
         loop {
             let n = self.get(cur);
             if n.deleted {
+                return true;
+            }
+            if n.parent == NO_PARENT {
+                return false;
+            }
+            cur = n.parent;
+        }
+    }
+
+    /// True if the path of `id` cannot be rebuilt exactly (a name on the way is not valid
+    /// Unicode), so it might point at a different file.
+    pub fn has_lossy_path(&self, id: NodeId) -> bool {
+        let mut cur = id;
+        loop {
+            let n = self.get(cur);
+            if n.lossy {
                 return true;
             }
             if n.parent == NO_PARENT {
@@ -222,6 +241,8 @@ pub struct TempDir {
     pub files: Vec<TempFile>,
     pub dirs: Vec<TempDir>,
     pub error: bool,
+    /// See [`Node::lossy`].
+    pub lossy: bool,
 }
 
 #[derive(Debug)]
@@ -229,6 +250,8 @@ pub struct TempFile {
     pub name: Box<str>,
     pub size: u64,
     pub modified: i64,
+    /// See [`Node::lossy`].
+    pub lossy: bool,
 }
 
 impl TempDir {
@@ -292,6 +315,7 @@ impl FileTree {
                             category,
                             deleted: false,
                             error: false,
+                            lossy: f.lossy,
                         });
                     }
                     Child::D(d) => {
@@ -317,6 +341,7 @@ fn dir_node(d: &TempDir, parent: NodeId) -> Node {
         category: Category::Other,
         deleted: false,
         error: d.error,
+        lossy: d.lossy,
     }
 }
 
@@ -333,11 +358,13 @@ pub(crate) mod tests {
                     name: "big.mkv".into(),
                     size: 1000,
                     modified: 1,
+                    lossy: false,
                 },
                 TempFile {
                     name: "small.txt".into(),
                     size: 10,
                     modified: 2,
+                    lossy: false,
                 },
             ],
             ..Default::default()
@@ -349,6 +376,7 @@ pub(crate) mod tests {
                 name: "a.mp3".into(),
                 size: 500,
                 modified: 3,
+                lossy: false,
             }],
             dirs: vec![sub],
             ..Default::default()

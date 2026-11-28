@@ -672,7 +672,11 @@ impl StorageScoutApp {
                 continue;
             }
             let contents = contents_only && tree.get(id).is_dir;
-            let reason = if contents {
+            let reason = if tree.has_lossy_path(id) {
+                Some(
+                    "its name has characters StorageScout cannot rebuild exactly; delete it in File Explorer",
+                )
+            } else if contents {
                 actions::contents_protection_reason(&path)
             } else {
                 actions::protection_reason(&path).or_else(|| actions::whole_delete_reason(&path))

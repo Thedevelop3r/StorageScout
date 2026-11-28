@@ -57,6 +57,8 @@ impl DupJob {
             .iter()
             .copied()
             .filter(|&id| !tree.get(id).deleted && tree.get(id).size >= min_size.max(1))
+            // Paths that cannot be rebuilt exactly could point at another file.
+            .filter(|&id| !tree.has_lossy_path(id))
             .collect();
         while i < ids.len() {
             let size = tree.get(ids[i]).size;

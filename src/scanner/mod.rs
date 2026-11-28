@@ -147,4 +147,30 @@ mod tests {
         assert_eq!(progress.files.load(Ordering::Relaxed), 3);
         fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// A name that is not valid Unicode (an unpaired surrogate) is marked so it is never
+    /// deleted through an approximate path.
+    #[cfg(windows)]
+    #[test]
+    fn marks_names_that_are_not_unicode() {
+        use std::os::windows::ffi::OsStringExt;
+        let dir = std::env::temp_dir().join(format!("storagescout_lossy_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let odd = std::ffi::OsString::from_wide(&[0x61, 0xD800, 0x62]);
+        fs::write(dir.join(&odd), b"x").unwrap();
+        fs::write(dir.join("plain.txt"), b"y").unwrap();
+
+        let temp = walker::scan_root(&dir, &Progress::default(), &Mutex::new(Vec::new()));
+        let mut tree = FileTree::default();
+        tree.add_root(temp);
+        let root = tree.roots[0];
+        let kids: Vec<_> = tree.children(root).collect();
+        assert_eq!(kids.len(), 2);
+        let lossy: Vec<bool> = kids.iter().map(|&k| tree.has_lossy_path(k)).collect();
+        assert_eq!(lossy.iter().filter(|&&l| l).count(), 1);
+        let plain = tree.find_path(&dir.join("plain.txt")).unwrap();
+        assert!(!tree.has_lossy_path(plain));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -22,6 +22,7 @@ pub fn scan_root(root: &Path, progress: &Progress, errors: &Mutex<Vec<ScanError>
         progress,
         errors,
     );
+    dir.lossy = root.to_str().is_none();
     dir.finalize();
     dir
 }
@@ -56,7 +57,7 @@ fn scan_dir(
         }
     };
 
-    let mut subdirs: Vec<(std::path::PathBuf, Box<str>, i64)> = Vec::new();
+    let mut subdirs: Vec<(std::path::PathBuf, Box<str>, i64, bool)> = Vec::new();
     let mut bytes_here = 0u64;
     for entry in entries {
         let entry = match entry {
@@ -67,7 +68,9 @@ fn scan_dir(
                 continue;
             }
         };
-        let name: Box<str> = entry.file_name().to_string_lossy().into();
+        let os_name = entry.file_name();
+        let lossy = os_name.to_str().is_none();
+        let name: Box<str> = os_name.to_string_lossy().into();
         let file_type = match entry.file_type() {
             Ok(t) => t,
             Err(e) => {
@@ -82,7 +85,7 @@ fn scan_dir(
         let meta = entry.metadata().ok();
         let modified = meta.as_ref().map(mtime).unwrap_or(0);
         if file_type.is_dir() {
-            subdirs.push((entry.path(), name, modified));
+            subdirs.push((entry.path(), name, modified, lossy));
         } else {
             let size = meta.as_ref().map(file_size).unwrap_or(0);
             bytes_here += size;
@@ -90,6 +93,7 @@ fn scan_dir(
                 name,
                 size,
                 modified,
+                lossy,
             });
         }
     }
@@ -100,8 +104,9 @@ fn scan_dir(
 
     dir.dirs = subdirs
         .into_par_iter()
-        .map(|(p, n, m)| {
+        .map(|(p, n, m, lossy)| {
             let mut d = scan_dir(&p, n, m, progress, errors);
+            d.lossy = lossy;
             d.finalize();
             d
         })
