@@ -559,7 +559,12 @@ impl StorageScoutApp {
             }
             let path = tree.path(id);
             let contents = contents_only && tree.get(id).is_dir;
-            if !contents && let Some(reason) = actions::protection_reason(&path) {
+            let reason = if contents {
+                actions::contents_protection_reason(&path)
+            } else {
+                actions::protection_reason(&path).or_else(|| actions::whole_delete_reason(&path))
+            };
+            if let Some(reason) = reason {
                 protected.push((path, reason));
                 continue;
             }

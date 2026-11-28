@@ -45,63 +45,232 @@ pub fn reveal(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Paths that must never be deleted from this app.
-pub fn protection_reason(path: &Path) -> Option<&'static str> {
-    let comps = path.components().count();
-    if comps <= 1 || path.parent().is_none() {
-        return Some("drive / file system root");
-    }
-    let lower = path.to_string_lossy().to_lowercase().replace('/', "\\");
-    let lower = lower.trim_end_matches('\\');
+/// Normalised form of a path for comparisons: verbatim prefixes removed, on Windows also
+/// lowercase with backslashes, and without a trailing separator.
+fn normalized(path: &Path) -> String {
+    let s = path.to_string_lossy();
     #[cfg(windows)]
     {
-        let sys_root = std::env::var("SystemRoot")
-            .unwrap_or_else(|_| "C:\\Windows".into())
-            .to_lowercase();
-        let protected_exact = [
-            sys_root.clone(),
-            format!("{}\\system32", sys_root),
-            "c:\\program files".into(),
-            "c:\\program files (x86)".into(),
-            "c:\\programdata".into(),
-            "c:\\users".into(),
-            "c:\\boot".into(),
-            "c:\\recovery".into(),
-        ];
-        if protected_exact.iter().any(|p| p == lower) {
+        let s = s.replace('/', "\\");
+        let s = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+            rest.to_owned()
+        } else {
+            s
+        };
+        s.trim_end_matches('\\').to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        let t = s.trim_end_matches('/');
+        if t.is_empty() {
+            "/".to_owned()
+        } else {
+            t.to_owned()
+        }
+    }
+}
+
+/// `path` equals `base` or lies inside it (both normalised).
+fn is_at_or_below(path: &str, base: &str) -> bool {
+    let sep = if cfg!(windows) { '\\' } else { '/' };
+    path == base
+        || path
+            .strip_prefix(base)
+            .is_some_and(|rest| rest.starts_with(sep))
+}
+
+/// Parent of a normalised path, or `None` at a root.
+fn parent_of(path: &str) -> Option<&str> {
+    let sep = if cfg!(windows) { '\\' } else { '/' };
+    let i = path.rfind(sep)?;
+    Some(&path[..i])
+}
+
+#[cfg(windows)]
+fn env_norm(var: &str) -> Option<String> {
+    std::env::var_os(var)
+        .filter(|v| !v.is_empty())
+        .map(|v| normalized(Path::new(&v)))
+}
+
+/// Folders inside `%SystemRoot%` whose contents the cleanup suggestions may remove.
+#[cfg(windows)]
+const WINDOWS_CLEANABLE_DIRS: [&str; 5] = [
+    "temp",
+    r"softwaredistribution\download",
+    "minidump",
+    "livekernelreports",
+    r"serviceprofiles\networkservice\appdata\local\microsoft\windows\deliveryoptimization\cache",
+];
+
+/// Reason given for system folders that may be emptied but not removed.
+const CONTENTS_ONLY: &str = "system folder (only its contents can be cleaned)";
+
+/// Why the contents of the folder `path` must not be removed, if they must not.
+pub fn contents_protection_reason(path: &Path) -> Option<&'static str> {
+    match protection_reason(path) {
+        Some(CONTENTS_ONLY) => None,
+        other => other,
+    }
+}
+
+/// Paths that must never be deleted from this app.
+pub fn protection_reason(path: &Path) -> Option<&'static str> {
+    if path.components().count() <= 1 || path.parent().is_none() {
+        return Some("drive / file system root");
+    }
+    let lower = normalized(path);
+    // `C:` after the prefix was removed, or a share root such as `\\server\share`.
+    if Path::new(&lower).parent().is_none() {
+        return Some("drive / file system root");
+    }
+    #[cfg(windows)]
+    {
+        let sys_drive = env_norm("SystemDrive").unwrap_or_else(|| "c:".into());
+        let sys_root = env_norm("SystemRoot").unwrap_or_else(|| format!("{sys_drive}\\windows"));
+        let at_drive_root = parent_of(&lower).is_some_and(|p| !p.contains('\\'));
+        let name = lower.rsplit('\\').next().unwrap_or_default();
+
+        let critical_files = ["pagefile.sys", "hiberfil.sys", "swapfile.sys", "bootmgr"];
+        if at_drive_root && critical_files.contains(&name) {
+            return Some("system managed file (change it in Windows settings)");
+        }
+        // Inside the Windows folder only the locations the cleanup suggestions point at may
+        // be removed; everything else there belongs to the operating system.
+        if is_at_or_below(&lower, &sys_root) {
+            if lower == format!("{sys_root}\\memory.dmp") {
+                return None;
+            }
+            for dir in WINDOWS_CLEANABLE_DIRS {
+                let base = format!("{sys_root}\\{dir}");
+                if lower == base {
+                    // The folder itself stays; its contents may be cleaned.
+                    return Some(CONTENTS_ONLY);
+                }
+                if is_at_or_below(&lower, &base) {
+                    return None;
+                }
+            }
+            return Some("inside the Windows system directory");
+        }
+        let mut exact: Vec<String> = [
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramW6432",
+            "ProgramData",
+        ]
+        .iter()
+        .filter_map(|v| env_norm(v))
+        .collect();
+        exact.extend([
+            format!("{sys_drive}\\program files"),
+            format!("{sys_drive}\\program files (x86)"),
+            format!("{sys_drive}\\programdata"),
+            format!("{sys_drive}\\users"),
+        ]);
+        if let Some(profile) = env_norm("USERPROFILE")
+            && let Some(users) = parent_of(&profile)
+        {
+            exact.push(users.to_owned());
+        }
+        if exact.contains(&lower) {
             return Some("essential system folder");
         }
-        if let Ok(profile) = std::env::var("USERPROFILE")
-            && profile.to_lowercase() == lower
-        {
+        if env_norm("USERPROFILE").is_some_and(|p| p == lower) {
             return Some("your user profile folder");
         }
-        let critical_files = ["pagefile.sys", "hiberfil.sys", "swapfile.sys", "bootmgr"];
-        if let Some(name) = path.file_name() {
-            let n = name.to_string_lossy().to_lowercase();
-            let at_root = path.parent().is_some_and(|p| p.parent().is_none());
-            if at_root && critical_files.contains(&n.as_str()) {
-                return Some("system managed file (change it in Windows settings)");
-            }
+        // Folders at the root of a drive that Windows manages itself. The Recycle Bin is
+        // emptied through Windows instead (see `empty_recycle_bin`).
+        let managed = [
+            "system volume information",
+            "boot",
+            "recovery",
+            "efi",
+            "$recycle.bin",
+        ];
+        if let Some((drive, rest)) = lower.split_once('\\')
+            && Path::new(drive).parent().is_none()
+            && managed
+                .iter()
+                .any(|m| rest == *m || rest.starts_with(&format!("{m}\\")))
+        {
+            return Some("folder managed by Windows");
         }
-        let sys32 = format!("{}\\system32\\", sys_root);
-        let winsxs = format!("{}\\winsxs", sys_root);
-        if lower.starts_with(&sys32) || lower.starts_with(&winsxs) {
-            return Some("inside the Windows system directory");
+        for pf in ["ProgramFiles", "ProgramW6432"]
+            .iter()
+            .filter_map(|v| env_norm(v))
+        {
+            if is_at_or_below(&lower, &format!("{pf}\\windowsapps")) {
+                return Some("Microsoft Store app files (uninstall the app instead)");
+            }
         }
     }
     #[cfg(unix)]
     {
         let protected = [
-            "/bin", "/sbin", "/usr", "/etc", "/lib", "/lib64", "/boot", "/home", "/System",
+            "/bin",
+            "/sbin",
+            "/usr",
+            "/etc",
+            "/lib",
+            "/lib64",
+            "/boot",
+            "/home",
+            "/var",
+            "/opt",
+            "/System",
             "/Users",
+            "/Library",
+            "/Applications",
         ];
-        if protected.iter().any(|p| p.to_lowercase() == lower) {
+        if protected.contains(&lower.as_str()) {
             return Some("essential system folder");
         }
+        if ["/System", "/usr", "/bin", "/sbin", "/boot"]
+            .iter()
+            .any(|p| is_at_or_below(&lower, p))
+        {
+            return Some("inside a system directory");
+        }
+        if std::env::var_os("HOME").is_some_and(|h| normalized(Path::new(&h)) == lower) {
+            return Some("your home folder");
+        }
     }
-    let _ = lower;
     None
+}
+
+/// Personal folders that may be emptied but should not be deleted as a whole by accident
+/// (for example through "Delete folder" on a program found in Downloads).
+pub fn whole_delete_reason(path: &Path) -> Option<&'static str> {
+    let lower = normalized(path);
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(|h| normalized(Path::new(&h)))?;
+    let sep = if cfg!(windows) { "\\" } else { "/" };
+    let names = [
+        "desktop",
+        "documents",
+        "downloads",
+        "pictures",
+        "music",
+        "videos",
+        "onedrive",
+        "appdata",
+        "appdata\\local",
+        "appdata\\roaming",
+        "appdata\\locallow",
+    ];
+    let personal = names.iter().any(|n| {
+        let n = n.replace('\\', sep);
+        if cfg!(windows) {
+            lower == format!("{home}{sep}{n}")
+        } else {
+            lower.to_lowercase() == format!("{home}{sep}{n}").to_lowercase()
+        }
+    });
+    personal.then_some("personal folder (empty it instead of deleting it)")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,7 +346,7 @@ impl DeleteJob {
 }
 
 fn delete_one(path: &Path, mode: DeleteMode) -> Result<(), String> {
-    if let Some(reason) = protection_reason(path) {
+    if let Some(reason) = protection_reason(path).or_else(|| whole_delete_reason(path)) {
         return Err(format!("protected: {reason}"));
     }
     match mode {
@@ -195,8 +364,8 @@ fn delete_one(path: &Path, mode: DeleteMode) -> Result<(), String> {
 
 /// Delete everything inside a folder. Returns the names of children that failed (in use etc).
 fn delete_contents(path: &Path, mode: DeleteMode) -> (Result<(), String>, Vec<String>) {
-    if protection_reason(path).is_some() {
-        return (Err("protected folder".into()), Vec::new());
+    if let Some(reason) = contents_protection_reason(path) {
+        return (Err(format!("protected: {reason}")), Vec::new());
     }
     let entries = match std::fs::read_dir(path) {
         Ok(e) => e,
@@ -206,6 +375,11 @@ fn delete_contents(path: &Path, mode: DeleteMode) -> (Result<(), String>, Vec<St
     let mut last_err = None;
     for entry in entries.flatten() {
         let p = entry.path();
+        if let Some(reason) = protection_reason(&p) {
+            kept.push(entry.file_name().to_string_lossy().into_owned());
+            last_err = Some(format!("protected: {reason}"));
+            continue;
+        }
         let r = match mode {
             DeleteMode::RecycleBin => trash::delete(&p).map_err(|e| e.to_string()),
             DeleteMode::Permanent => match entry.file_type() {
@@ -311,11 +485,44 @@ mod tests {
             assert!(protection_reason(Path::new("C:\\Windows\\System32\\drivers")).is_some());
             assert!(protection_reason(Path::new("C:\\pagefile.sys")).is_some());
             assert!(protection_reason(Path::new("C:\\Users\\x\\Downloads\\a.zip")).is_none());
+
+            let win = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+            let w = |rel: &str| PathBuf::from(format!("{win}\\{rel}"));
+            // The whole Windows folder is protected, not only System32.
+            assert!(protection_reason(&w("SysWOW64")).is_some());
+            assert!(protection_reason(&w("Fonts\\arial.ttf")).is_some());
+            // ... except what the cleanup suggestions point at.
+            assert!(protection_reason(&w("Temp\\x.tmp")).is_none());
+            assert!(protection_reason(&w("MEMORY.DMP")).is_none());
+            assert!(protection_reason(&w("Temp")).is_some());
+            assert!(contents_protection_reason(&w("Temp")).is_none());
+            assert!(contents_protection_reason(&w("SoftwareDistribution\\Download")).is_none());
+            assert!(contents_protection_reason(&w("SysWOW64")).is_some());
+            // Verbatim paths are not a way around the rules.
+            assert!(protection_reason(&PathBuf::from(format!("\\\\?\\{win}\\SysWOW64"))).is_some());
+            assert!(protection_reason(Path::new("\\\\?\\C:\\")).is_some());
+            assert!(protection_reason(Path::new("D:\\System Volume Information\\x")).is_some());
+            assert!(protection_reason(Path::new("D:\\$Recycle.Bin")).is_some());
+            assert!(protection_reason(Path::new("D:\\Games\\boot")).is_none());
+            if let Ok(pf) = std::env::var("ProgramFiles") {
+                assert!(protection_reason(Path::new(&pf)).is_some());
+                assert!(protection_reason(&Path::new(&pf).join("WindowsApps\\x")).is_some());
+                assert!(protection_reason(&Path::new(&pf).join("SomeApp")).is_none());
+            }
+            if let Ok(home) = std::env::var("USERPROFILE") {
+                let downloads = Path::new(&home).join("Downloads");
+                assert!(protection_reason(&downloads).is_none());
+                assert!(whole_delete_reason(&downloads).is_some());
+                assert!(whole_delete_reason(&downloads.join("setup.exe")).is_none());
+            }
         }
         #[cfg(unix)]
         {
             assert!(protection_reason(Path::new("/")).is_some());
             assert!(protection_reason(Path::new("/usr")).is_some());
+            assert!(protection_reason(Path::new("/usr/")).is_some());
+            assert!(protection_reason(Path::new("/etc")).is_some());
+            assert!(protection_reason(Path::new("/usr/lib/x.so")).is_some());
             assert!(protection_reason(Path::new("/tmp/a.zip")).is_none());
         }
     }
