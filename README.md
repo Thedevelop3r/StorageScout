@@ -1,9 +1,11 @@
-# PC Scanner
+# StorageScout
 
 A fast desktop disk analyser for Windows (also builds on Linux and macOS), written purely in
 **Rust** with **egui**. It scans every drive, file and program on the computer and shows what is
 using space, grouped and sorted, so you can inspect anything, jump to its location and clean up
 safely.
+
+<a href="https://apps.microsoft.com/detail/9PNL0JSSWLGJ"><img src="https://get.microsoft.com/images/en-us%20dark.svg" alt="Get it from Microsoft" width="200"></a>
 
 ## Features
 
@@ -29,38 +31,40 @@ safely.
   package caches (npm, Yarn, pnpm, pip, Cargo, Gradle, NuGet, Maven, Go), `node_modules`, Rust
   `target`, `__pycache__`, large logs, dump files and installers left in Downloads.
 - **Search** the whole index by name, with `*` and `?` wildcards.
-- **Actions** on every item (right-click): open, show in file manager, browse in PC Scanner,
+- **Actions** on every item (right-click): open, show in file manager, browse in StorageScout,
   show in treemap, copy path, select, empty folder, delete.
 - **Selection**: tick items in any view and delete them together.
 - **Safe deletion**: confirmation dialog, Recycle Bin by default, and protection for drive roots,
   the Windows directory, Program Files, the user profile and system-managed files.
 - **Export**: largest files and folders, programs (CSV), scan summary (JSON).
-- Light and dark theme.
+- **Updates**: if you allow it, StorageScout checks GitHub for a new release once a day, shows
+  what's new, and installs it on request after checking the SHA-256 and the code signature.
+- **Settings**: light or dark theme, four accent colours, update preferences.
 
 ## Screenshots
 
-The screenshots show demo mode (`pcscanner --demo`), which uses made-up drives, folders, files
-and programs. No real computer was scanned.
+Taken with `--demo`: all drives, folders, files and programs shown are made up; no real computer
+was scanned.
 
-| Overview | Treemap |
+| Dashboard | Treemap |
 | --- | --- |
-| ![Overview](screenshots/overview.png) | ![Treemap](screenshots/treemap.png) |
-| **Explorer** | **Groups** |
-| ![Explorer](screenshots/explorer.png) | ![Groups](screenshots/groups.png) |
-| **Largest files** | **Duplicates** |
-| ![Largest files](screenshots/largestfiles.png) | ![Duplicates](screenshots/duplicates.png) |
-| **Cleanup** | **Programs** |
-| ![Cleanup](screenshots/cleanup.png) | ![Programs](screenshots/programs.png) |
+| ![Dashboard](screenshots/dashboard.png) | ![Treemap](screenshots/treemap.png) |
+| **Cleanup** | **Update available** |
+| ![Cleanup](screenshots/cleanup.png) | ![Update available](screenshots/update.png) |
 
 ## Download
 
-Get the latest installer or portable zip from the
-[Releases page](https://github.com/Thedevelop3r/pcscanner/releases).
+**Microsoft Store (recommended):** [StorageScout on the Microsoft Store](https://apps.microsoft.com/detail/9PNL0JSSWLGJ).
+The Store version is signed by Microsoft, installs without SmartScreen warnings and is updated
+by the Store.
 
-- `PCScanner-Setup-<version>-x64.exe` installs PC Scanner for you or for all users, with a Start
+**GitHub:** get the latest installer or portable zip from the
+[Releases page](https://github.com/Thedevelop3r/StorageScout/releases).
+
+- `StorageScout-Setup-<version>-x64.exe` installs StorageScout for you or for all users, with a Start
   menu entry and an uninstaller (Settings → Apps).
-- `PCScanner-<version>-x64-portable.zip` runs without installing.
-- `SHA256SUMS.txt` lists checksums of the files, and `pcscanner-codesign.cer` is the public
+- `StorageScout-<version>-x64-portable.zip` runs without installing.
+- `SHA256SUMS.txt` lists checksums of the files, and `storagescout-codesign.cer` is the public
   signing certificate.
 
 Requires 64-bit Windows 10 or 11.
@@ -78,14 +82,14 @@ Use the release build: scanning is many times faster than in a debug build.
 Command-line options:
 
 ```bash
-pcscanner.exe "D:\\" "C:\Users\me\Videos" --view=treemap
+storagescout.exe "D:\\" "C:\Users\me\Videos" --view=treemap
 ```
 
 - Folders or drives given as arguments are scanned right away. A drive root ticks that drive.
 - `--view=<name>` opens a view at start: `overview`, `explorer`, `treemap`, `search`, `groups`,
   `filetypes`, `programs`, `largestfiles`, `largestfolders`, `oldfiles`, `duplicates`,
   `emptyfolders`, `cleanup`, `selection` or `inaccessible`.
-- `--demo` loads a fictional computer instead of scanning yours (used for the screenshots).
+- `--demo` loads a fictional computer instead of scanning yours.
   Opening, deleting and scanning are disabled in demo mode.
 
 Run as administrator to include folders that need elevated rights (they are otherwise listed
@@ -103,35 +107,41 @@ under **Inaccessible**).
 Releases are signed with the project's own self-signed certificate, so Windows SmartScreen will
 still warn when you start the installer: choose **More info → Run anyway**. The signature lets you
 verify that the file comes from this project; see [SIGNING.md](SIGNING.md) for the certificate
-thumbprint and how to check it. You can also build PC Scanner yourself from source.
+thumbprint and how to check it. You can also build StorageScout yourself from source.
 
 ## Privacy
 
 This program will not transfer any information to other networked systems unless specifically
-requested by the user or the person installing or operating it. PC Scanner has no network code,
-telemetry or analytics. See the [privacy policy](PRIVACY.md).
+requested by the user or the person installing or operating it. StorageScout has no telemetry or
+analytics. Its only network use is the update check, which it asks permission for on first start
+and which sends no personal data. See the [privacy policy](PRIVACY.md).
 
 ## Windows installer
 
 The installer is built with [Inno Setup 6](https://jrsoftware.org/isinfo.php) from
-[`installer/pcscanner.iss`](installer/pcscanner.iss):
+[`installer/storagescout.iss`](installer/storagescout.iss):
 
 ```bash
 cargo build --release
 ```
 
 ```bash
-iscc /DAppVersion=0.1.0 installer\pcscanner.iss
+iscc /DAppVersion=0.1.0 installer\storagescout.iss
 ```
 
 The installer is written to `dist\`.
 
 ## Releasing
 
-1. Set `version` in `Cargo.toml` and commit.
-2. Push a tag `v<version>`, for example `v0.1.0`.
-3. The Release workflow tests, builds, signs the app, the installer and the uninstaller with the
-   project certificate, and creates a draft GitHub release. Review it and publish it.
+1. Set a new `version` in `Cargo.toml` and merge the change into `main`.
+2. The Release workflow tests, builds, signs the app, the installer and the uninstaller with the
+   project certificate, and publishes release `v<version>` (it creates the tag). Pushing a tag
+   `v<version>` yourself does the same.
+3. Installed copies of StorageScout find the new release and offer to update.
+
+A version is published only once: pushes to `main` that keep the same version build without
+publishing. Publishing fails if the signing secrets are missing, because StorageScout refuses to
+install an unsigned update.
 
 Signing needs the repository secrets `SIGNING_CERT_PFX_BASE64` and `SIGNING_CERT_PASSWORD`,
 created once with `scripts/create-signing-cert.sh` (see the comments in that script).
