@@ -62,10 +62,15 @@ impl CleanupItem {
 /// Build all cleanup suggestions for a scanned tree.
 pub fn suggestions(tree: &FileTree) -> Vec<CleanupItem> {
     let mut items: Vec<CleanupItem> = Vec::new();
+    // Targets of earlier suggestions. A later target inside one of them (a .dmp file in the
+    // crash dumps folder, a log in %TEMP%) is left out so nothing is counted twice.
+    let mut claimed: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
     let mut add = |group, title: &str, description, risk, kind, targets: Vec<NodeId>| {
         let mut targets = targets;
         targets.sort_unstable();
         targets.dedup();
+        targets.retain(|&t| tree.ancestry(t).iter().all(|a| !claimed.contains(a)));
+        claimed.extend(&targets);
         let size: u64 = targets.iter().map(|&t| tree.get(t).size).sum();
         if size > 0 {
             items.push(CleanupItem {
@@ -492,5 +497,58 @@ mod tests {
         assert_eq!(item(CleanKind::Contents).selectable(&t), inside);
         assert_eq!(item(CleanKind::Whole).selectable(&t), vec![sub]);
         assert!(item(CleanKind::RecycleBin).selectable(&t).is_empty());
+    }
+
+    #[test]
+    fn overlapping_suggestions_are_counted_once() {
+        use crate::model::tree::{TempDir, TempFile};
+        let file = |name: &str, size| TempFile {
+            name: name.into(),
+            size,
+            modified: 1,
+            lossy: false,
+        };
+        let mut cache = TempDir {
+            name: "npm-cache".into(),
+            files: vec![file("big.dmp", 4 * 1024 * 1024)],
+            ..Default::default()
+        };
+        cache.finalize();
+        let root_name = if cfg!(windows) { r"C:\data" } else { "/data" };
+        let mut root = TempDir {
+            name: root_name.into(),
+            dirs: vec![cache],
+            ..Default::default()
+        };
+        root.finalize();
+        let mut t = FileTree::default();
+        t.add_root(root);
+        let cache_dir = t.children(t.roots[0]).next().unwrap();
+        // Point the npm cache suggestion at the folder holding the dump.
+        let var = if cfg!(windows) {
+            "LOCALAPPDATA"
+        } else {
+            "HOME"
+        };
+        let saved = std::env::var_os(var);
+        // SAFETY: tests in this module do not read this variable concurrently.
+        unsafe { std::env::set_var(var, t.path(t.roots[0])) };
+        let items = suggestions(&t);
+        match saved {
+            // SAFETY: as above.
+            Some(v) => unsafe { std::env::set_var(var, v) },
+            None => unsafe { std::env::remove_var(var) },
+        }
+        let npm = items.iter().find(|i| i.title == "npm cache");
+        let dumps = items.iter().find(|i| i.title.starts_with("Memory dump"));
+        if cfg!(windows) {
+            assert_eq!(npm.map(|i| i.targets.clone()), Some(vec![cache_dir]));
+            assert!(
+                dumps.is_none(),
+                "the dump inside the npm cache is counted twice"
+            );
+        } else {
+            assert!(npm.is_none() || dumps.is_none());
+        }
     }
 }
