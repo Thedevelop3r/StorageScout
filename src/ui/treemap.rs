@@ -188,6 +188,13 @@ pub fn show(ui: &mut Ui, state: &mut TreemapState, ctx: &mut Ctx) {
             state.menu_node = Some(c.id);
         }
     }
+    // A right-click outside every cell must not reopen the menu of an earlier item.
+    if hovered.is_none() && resp.secondary_clicked() {
+        state.menu_node = None;
+    }
+    if state.menu_node.is_some_and(|id| tree.is_gone(id)) {
+        state.menu_node = None;
+    }
     if let Some(id) = state.menu_node {
         resp.context_menu(|ui| super::node_context_menu(ui, ctx, id));
     }
