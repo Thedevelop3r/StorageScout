@@ -59,6 +59,9 @@ pub struct Verified {
     pub path: PathBuf,
     pub signer: String,
     pub sha256: String,
+    /// The installer stays open, shared for reading only, from the checks until StorageScout
+    /// exits: no other program can change, replace or delete it in between.
+    _lock: std::sync::Arc<std::fs::File>,
 }
 
 /// Download progress shared with the UI thread.
@@ -240,19 +243,26 @@ pub fn download_and_verify(release: &Release, progress: &Progress) -> Result<Ver
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
     let path = dir.join(&release.installer.name);
-    let result = download_to(&agent, release, &path, progress).and_then(|actual| {
+    // Never reuse whatever is already there.
+    let _ = std::fs::remove_file(&path);
+    let result = download_to(&agent, release, &path, progress).and_then(|()| {
+        // Lock the file first, then check it: what is checked is what will run.
+        let lock = open_locked(&path)
+            .map_err(|e| format!("Could not open the downloaded installer: {e}"))?;
         progress.stage.store(STAGE_HASH, Ordering::Relaxed);
+        let actual = sha256_of(&lock, progress)?;
         if actual != expected {
             return Err(format!(
                 "The download does not match SHA256SUMS.txt (expected {expected}, got {actual})."
             ));
         }
         progress.stage.store(STAGE_SIGNATURE, Ordering::Relaxed);
-        let signer = verify_signature(&path)?;
+        let signer = verify_signature(&path, Some(&lock))?;
         Ok(Verified {
             path: path.clone(),
             signer,
             sha256: actual,
+            _lock: std::sync::Arc::new(lock),
         })
     });
     if result.is_err() {
@@ -261,13 +271,54 @@ pub fn download_and_verify(release: &Release, progress: &Progress) -> Result<Ver
     result
 }
 
-/// Stream the installer to `path`, returning its SHA-256 (lowercase hex).
+/// Open `path` for reading and let other programs only read it (no writing, renaming or
+/// deleting) while the handle is open. Windows can still start it as a program.
+fn open_locked(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x1;
+        options.share_mode(FILE_SHARE_READ);
+    }
+    options.open(path)
+}
+
+/// SHA-256 (lowercase hex) of an open file, read from the start.
+fn sha256_of(file: &std::fs::File, progress: &Progress) -> Result<String, String> {
+    use std::io::Seek;
+    let mut f = file;
+    f.seek(std::io::SeekFrom::Start(0))
+        .map_err(|e| format!("Could not read the installer: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        if progress.cancel.load(Ordering::Relaxed) {
+            return Err("Download cancelled.".into());
+        }
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| format!("Could not read the installer: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// Stream the installer to `path`.
 fn download_to(
     agent: &ureq::Agent,
     release: &Release,
     path: &Path,
     progress: &Progress,
-) -> Result<String, String> {
+) -> Result<(), String> {
     progress.stage.store(STAGE_DOWNLOAD, Ordering::Relaxed);
     progress.done.store(0, Ordering::Relaxed);
     progress
@@ -278,9 +329,17 @@ fn download_to(
         .call()
         .map_err(|e| format!("Could not download the installer: {e}"))?;
     let mut reader = resp.body_mut().with_config().limit(MAX_INSTALLER).reader();
-    let mut file =
-        std::fs::File::create(path).map_err(|e| format!("Could not save the installer: {e}"))?;
-    let mut hasher = Sha256::new();
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        // Nobody else may open the file while it is being written.
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|e| format!("Could not save the installer: {e}"))?;
     let mut buf = vec![0u8; 64 * 1024];
     let mut done = 0u64;
     loop {
@@ -293,7 +352,6 @@ fn download_to(
         if n == 0 {
             break;
         }
-        hasher.update(&buf[..n]);
         file.write_all(&buf[..n])
             .map_err(|e| format!("Could not save the installer: {e}"))?;
         done += n as u64;
@@ -307,11 +365,7 @@ fn download_to(
             release.installer.size
         ));
     }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
+    Ok(())
 }
 
 /// Run the verified installer silently. It closes StorageScout, installs over the current
@@ -383,14 +437,16 @@ pub fn is_installed_copy() -> bool {
 }
 
 /// Check the Authenticode signature of `path`: the file must be unchanged since signing and
-/// signed by the certificate with [`THUMBPRINT`]. Returns the signer's name.
+/// signed by the certificate with [`THUMBPRINT`]. Returns the signer's name. When `file` is
+/// given, the check reads that open handle rather than opening the path again.
 ///
 /// The certificate is self-signed, so Windows reports its root as "not trusted" unless the
 /// user imported it. That one result is accepted because the certificate itself is pinned;
 /// every other failure (changed file, bad or missing signature, distrusted certificate) is not.
 #[cfg(windows)]
-pub fn verify_signature(path: &Path) -> Result<String, String> {
+pub fn verify_signature(path: &Path, file: Option<&std::fs::File>) -> Result<String, String> {
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::AsRawHandle;
     use std::ptr::null_mut;
     use windows_sys::Win32::Security::Cryptography::{
         CERT_NAME_SIMPLE_DISPLAY_TYPE, CERT_SHA1_HASH_PROP_ID, CertGetCertificateContextProperty,
@@ -415,7 +471,7 @@ pub fn verify_signature(path: &Path) -> Result<String, String> {
     let mut file = WINTRUST_FILE_INFO {
         cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
         pcwszFilePath: wide.as_ptr(),
-        hFile: null_mut(),
+        hFile: file.map_or(null_mut(), |f| f.as_raw_handle()),
         pgKnownSubject: null_mut(),
     };
     // SAFETY: WINTRUST_DATA is a plain C struct; all-zero is a valid starting value.
@@ -502,7 +558,7 @@ pub fn verify_signature(path: &Path) -> Result<String, String> {
 }
 
 #[cfg(not(windows))]
-pub fn verify_signature(_path: &Path) -> Result<String, String> {
+pub fn verify_signature(_path: &Path, _file: Option<&std::fs::File>) -> Result<String, String> {
     Err("Signature checks are only available on Windows.".into())
 }
 
@@ -630,6 +686,33 @@ mod tests {
         assert_eq!(lines[2], (false, false, "text code".into()));
     }
 
+    /// A locked installer cannot be changed, renamed or deleted, but can still be started.
+    #[cfg(windows)]
+    #[test]
+    fn locked_installer_can_run_but_not_change() {
+        let win = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let dir = std::env::temp_dir().join(format!("storagescout_lock_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("where.exe");
+        std::fs::copy(Path::new(&win).join(r"System32\where.exe"), &exe).unwrap();
+        let lock = open_locked(&exe).unwrap();
+        assert!(std::fs::OpenOptions::new().write(true).open(&exe).is_err());
+        assert!(std::fs::rename(&exe, dir.join("other.exe")).is_err());
+        assert!(std::fs::remove_file(&exe).is_err());
+        let status = std::process::Command::new(&exe)
+            .arg("/?")
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(
+            sha256_of(&lock, &Progress::default()).unwrap(),
+            sha256_of(&open_locked(&exe).unwrap(), &Progress::default()).unwrap()
+        );
+        drop(lock);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Asks the real GitHub API (network). Run with `cargo test -- --ignored live_check`.
     #[test]
     #[ignore]
@@ -642,6 +725,8 @@ mod tests {
     #[ignore]
     fn signature_of_release_file() {
         let path = std::env::var("STORAGESCOUT_SIGNED_FILE").expect("set STORAGESCOUT_SIGNED_FILE");
-        println!("{:?}", verify_signature(Path::new(&path)));
+        println!("{:?}", verify_signature(Path::new(&path), None));
+        let lock = open_locked(Path::new(&path)).unwrap();
+        println!("{:?}", verify_signature(Path::new(&path), Some(&lock)));
     }
 }
