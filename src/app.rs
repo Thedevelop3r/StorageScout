@@ -167,6 +167,10 @@ pub struct StorageScoutApp {
     selection: BTreeSet<NodeId>,
     confirm: Option<ConfirmDelete>,
     delete_job: Option<DeleteJob>,
+    /// Counts scans started; node ids are only valid for the scan they came from.
+    scan_serial: u64,
+    /// `scan_serial` of the scan the running delete job's node ids belong to.
+    delete_serial: u64,
     message: Option<(String, Instant)>,
     /// Saved preferences (theme, accent, update choices).
     settings: crate::system::settings::Settings,
@@ -252,6 +256,8 @@ impl StorageScoutApp {
             selection: BTreeSet::new(),
             confirm: None,
             delete_job: None,
+            scan_serial: 0,
+            delete_serial: 0,
             message: None,
             settings,
             updater,
@@ -312,6 +318,8 @@ impl StorageScoutApp {
             selection: BTreeSet::new(),
             confirm: None,
             delete_job: None,
+            scan_serial: 0,
+            delete_serial: 0,
             message: Some((
                 "Demo mode: fictional data. Opening and deleting files is disabled.".into(),
                 Instant::now(),
@@ -410,6 +418,12 @@ impl StorageScoutApp {
             self.notify("Select at least one drive or folder to scan.");
             return;
         }
+        if self.delete_job.is_some() {
+            self.notify("Wait until the current delete has finished, then scan again.");
+            return;
+        }
+        self.scan_serial += 1;
+        self.confirm = None;
         // Free memory of the previous scan first.
         self.data = None;
         self.selection.clear();
@@ -482,6 +496,15 @@ impl StorageScoutApp {
     }
 
     fn apply_delete_outcomes(&mut self, outcomes: Vec<actions::DeleteOutcome>) {
+        if self.delete_serial != self.scan_serial {
+            // A newer scan replaced the tree these node ids belong to.
+            let ok = outcomes.iter().filter(|o| o.result.is_ok()).count();
+            self.notify(format!(
+                "Finished deleting {ok} of {} item(s). Scan again to see the result.",
+                outcomes.len()
+            ));
+            return;
+        }
         let Some(data) = &mut self.data else { return };
         let mut ok = 0;
         let mut failed = 0;
@@ -533,6 +556,10 @@ impl StorageScoutApp {
     }
 
     fn request_delete(&mut self, ids: Vec<NodeId>, contents_only: bool) {
+        if self.delete_job.is_some() {
+            self.notify("Another delete is still running. Wait until it has finished.");
+            return;
+        }
         let Some(data) = &self.data else { return };
         let tree = &data.tree;
         // Drop items already covered by a selected ancestor.
@@ -692,7 +719,15 @@ impl StorageScoutApp {
                     } else {
                         "Scan"
                     };
-                    if theme::primary_button(ui, icons::PLAY, label).clicked() {
+                    let deleting = self.delete_job.is_some();
+                    let clicked = ui
+                        .add_enabled_ui(!deleting, |ui| {
+                            theme::primary_button(ui, icons::PLAY, label)
+                                .on_disabled_hover_text("Wait until the delete has finished")
+                                .clicked()
+                        })
+                        .inner;
+                    if clicked {
                         let ctx = ui.ctx().clone();
                         self.start_scan(&ctx);
                     }
@@ -1284,7 +1319,12 @@ impl StorageScoutApp {
         match decision {
             Some(true) => {
                 let c = self.confirm.take().unwrap();
-                self.delete_job = Some(DeleteJob::start(c.targets, c.mode, ui.ctx().clone()));
+                if self.delete_job.is_some() || self.scan.is_some() {
+                    self.notify("Another operation is still running. Nothing was deleted.");
+                } else {
+                    self.delete_serial = self.scan_serial;
+                    self.delete_job = Some(DeleteJob::start(c.targets, c.mode, ui.ctx().clone()));
+                }
             }
             Some(false) => self.confirm = None,
             None => {}
