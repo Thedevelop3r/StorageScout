@@ -38,7 +38,8 @@ fn main() -> eframe::Result {
         } else {
             let p = std::path::PathBuf::from(&arg);
             if p.is_dir() {
-                paths.push(p);
+                // Absolute, so drive matching and the delete protection see the real path.
+                paths.push(std::path::absolute(&p).unwrap_or(p));
             }
         }
     }
