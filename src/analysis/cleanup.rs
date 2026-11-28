@@ -27,6 +27,8 @@ pub enum CleanKind {
     Contents,
     /// Delete the targets themselves.
     Whole,
+    /// `$Recycle.Bin` folders, emptied through Windows.
+    RecycleBin,
 }
 
 #[derive(Debug, Clone)]
@@ -197,9 +199,9 @@ pub fn suggestions(tree: &FileTree) -> Vec<CleanupItem> {
         add(
             "System",
             "Recycle Bin",
-            "Files you already deleted. Cleaning permanently removes them.",
+            "Files you already deleted. Emptying the bin permanently removes them.",
             Risk::Review,
-            CleanKind::Contents,
+            CleanKind::RecycleBin,
             bins,
         );
 

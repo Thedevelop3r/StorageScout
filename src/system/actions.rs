@@ -421,6 +421,52 @@ fn delete_contents(path: &Path, mode: DeleteMode) -> (Result<(), String>, Vec<St
     }
 }
 
+/// Empty the Recycle Bin of the drive that `root` is on, through Windows (which also asks
+/// for confirmation). Returns true when the bin is empty afterwards; false when the user
+/// cancelled or items were left.
+pub fn empty_recycle_bin(root: &Path) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::{
+            SHEmptyRecycleBinW, SHQUERYRBINFO, SHQueryRecycleBinW,
+        };
+        let wide: Vec<u16> = root
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let items_left = || -> Result<i64, String> {
+            let mut info = SHQUERYRBINFO {
+                cbSize: size_of::<SHQUERYRBINFO>() as u32,
+                i64Size: 0,
+                i64NumItems: 0,
+            };
+            // SAFETY: `wide` is NUL-terminated and `info` is a valid, sized out parameter.
+            let hr = unsafe { SHQueryRecycleBinW(wide.as_ptr(), &mut info) };
+            if hr < 0 {
+                return Err(format!(
+                    "Could not read the Recycle Bin (error 0x{:08X}).",
+                    hr as u32
+                ));
+            }
+            Ok(info.i64NumItems)
+        };
+        if items_left()? == 0 {
+            return Ok(true);
+        }
+        // SAFETY: `wide` is NUL-terminated; no owner window, Windows shows its own dialog.
+        // The result is not trusted on its own: cancelling is detected by counting again.
+        unsafe { SHEmptyRecycleBinW(std::ptr::null_mut(), wide.as_ptr(), 0) };
+        Ok(items_left()? == 0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = root;
+        Err("Emptying the Recycle Bin is only supported on Windows".into())
+    }
+}
+
 /// Run an uninstaller command line taken from the registry.
 pub fn run_uninstaller(command_line: &str) -> Result<(), String> {
     #[cfg(windows)]

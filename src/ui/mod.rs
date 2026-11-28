@@ -55,6 +55,8 @@ pub enum UiAction {
     Delete(Vec<NodeId>),
     /// Ask for confirmation, then delete the contents of these folders.
     DeleteContents(Vec<NodeId>),
+    /// Empty the Recycle Bin of the drives these `$Recycle.Bin` folders are on.
+    EmptyRecycleBin(Vec<NodeId>),
     ShowInExplorer(NodeId),
     ShowInTreemap(NodeId),
     Notify(String),

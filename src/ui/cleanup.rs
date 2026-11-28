@@ -85,6 +85,7 @@ pub fn show(ui: &mut Ui, st: &mut CleanupState, ctx: &mut Ctx) {
                                     let verb = match item.kind {
                                         CleanKind::Contents => "✨ Clean",
                                         CleanKind::Whole => "🗑 Remove",
+                                        CleanKind::RecycleBin => "🗑 Empty Recycle Bin",
                                     };
                                     if ui.button(verb).clicked() {
                                         ctx.actions.push(match item.kind {
@@ -92,14 +93,19 @@ pub fn show(ui: &mut Ui, st: &mut CleanupState, ctx: &mut Ctx) {
                                                 UiAction::DeleteContents(live.clone())
                                             }
                                             CleanKind::Whole => UiAction::Delete(live.clone()),
+                                            CleanKind::RecycleBin => {
+                                                UiAction::EmptyRecycleBin(live.clone())
+                                            }
                                         });
                                     }
-                                    if ui
-                                        .button("☑ Select")
-                                        .on_hover_text(
-                                            "Add to the selection for a combined cleanup",
-                                        )
-                                        .clicked()
+                                    // The Recycle Bin is emptied through Windows only.
+                                    if item.kind != CleanKind::RecycleBin
+                                        && ui
+                                            .button("☑ Select")
+                                            .on_hover_text(
+                                                "Add to the selection for a combined cleanup",
+                                            )
+                                            .clicked()
                                     {
                                         ctx.actions.push(UiAction::Select(live.clone()));
                                     }

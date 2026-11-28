@@ -495,7 +495,11 @@ fn quick_wins(ui: &mut Ui, data: &ScanData, width: f32, actions: &mut Vec<UiActi
                         ui.label(RichText::new(sub).size(12.0).color(p.text_muted));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::secondary_button(ui, "Select").clicked() {
+                        if item.kind == crate::analysis::cleanup::CleanKind::RecycleBin {
+                            if theme::secondary_button(ui, "Empty").clicked() {
+                                actions.push(UiAction::EmptyRecycleBin(item.targets.clone()));
+                            }
+                        } else if theme::secondary_button(ui, "Select").clicked() {
                             actions.push(UiAction::Select(item.targets.clone()));
                             actions.push(UiAction::Notify(format!(
                                 "Selected {} ({}). Delete it from the bar at the bottom.",

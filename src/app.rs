@@ -147,6 +147,9 @@ const NAV: [(&str, &[View]); 4] = [
     ),
 ];
 
+/// A `$Recycle.Bin` folder and whether its drive's bin is empty now.
+type BinResult = (NodeId, Result<bool, String>);
+
 struct ConfirmDelete {
     targets: Vec<DeleteTarget>,
     protected: Vec<(PathBuf, &'static str)>,
@@ -171,6 +174,8 @@ pub struct StorageScoutApp {
     scan_serial: u64,
     /// `scan_serial` of the scan the running delete job's node ids belong to.
     delete_serial: u64,
+    /// Recycle Bins being emptied: scan serial and, per bin folder, whether it is empty now.
+    bin_job: Option<(u64, Receiver<Vec<BinResult>>)>,
     message: Option<(String, Instant)>,
     /// Saved preferences (theme, accent, update choices).
     settings: crate::system::settings::Settings,
@@ -258,6 +263,7 @@ impl StorageScoutApp {
             delete_job: None,
             scan_serial: 0,
             delete_serial: 0,
+            bin_job: None,
             message: None,
             settings,
             updater,
@@ -320,6 +326,7 @@ impl StorageScoutApp {
             delete_job: None,
             scan_serial: 0,
             delete_serial: 0,
+            bin_job: None,
             message: Some((
                 "Demo mode: fictional data. Opening and deleting files is disabled.".into(),
                 Instant::now(),
@@ -418,7 +425,7 @@ impl StorageScoutApp {
             self.notify("Select at least one drive or folder to scan.");
             return;
         }
-        if self.delete_job.is_some() {
+        if self.delete_job.is_some() || self.bin_job.is_some() {
             self.notify("Wait until the current delete has finished, then scan again.");
             return;
         }
@@ -486,6 +493,13 @@ impl StorageScoutApp {
             self.scan = None;
             self.refresh_drives();
             self.notify(msg);
+        }
+        if let Some((serial, rx)) = &self.bin_job
+            && let Ok(results) = rx.try_recv()
+        {
+            let serial = *serial;
+            self.bin_job = None;
+            self.apply_recycle_bin_results(serial, results);
         }
         if let Some(job) = &self.delete_job
             && let Some(outcomes) = job.poll()
@@ -557,8 +571,74 @@ impl StorageScoutApp {
         self.notify(msg);
     }
 
+    /// Empty the Recycle Bins of the drives the given `$Recycle.Bin` folders are on.
+    fn empty_recycle_bins(&mut self, ctx: &egui::Context, ids: Vec<NodeId>) {
+        if self.delete_job.is_some() || self.bin_job.is_some() {
+            self.notify("Another delete is still running. Wait until it has finished.");
+            return;
+        }
+        let Some(data) = &self.data else { return };
+        let tree = &data.tree;
+        let bins: Vec<(NodeId, PathBuf)> = ids
+            .into_iter()
+            .filter(|&id| !tree.is_gone(id) && tree.get(id).parent != crate::model::tree::NO_PARENT)
+            .map(|id| (id, tree.path(tree.get(id).parent)))
+            .collect();
+        if bins.is_empty() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let results = bins
+                .into_iter()
+                .map(|(id, drive)| (id, actions::empty_recycle_bin(&drive)))
+                .collect();
+            let _ = tx.send(results);
+            ctx.request_repaint();
+        });
+        self.bin_job = Some((self.scan_serial, rx));
+    }
+
+    fn apply_recycle_bin_results(
+        &mut self,
+        serial: u64,
+        results: Vec<(NodeId, Result<bool, String>)>,
+    ) {
+        let emptied = results.iter().filter(|r| matches!(r.1, Ok(true))).count();
+        let error = results.iter().find_map(|r| r.1.as_ref().err().cloned());
+        if serial == self.scan_serial
+            && let Some(data) = &mut self.data
+        {
+            let mut freed = 0u64;
+            for (id, r) in &results {
+                if matches!(r, Ok(true)) {
+                    let kids: Vec<NodeId> = data.tree.children(*id).collect();
+                    for k in kids {
+                        freed += data.tree.get(k).size;
+                        data.tree.mark_deleted(k);
+                    }
+                }
+            }
+            if emptied > 0 {
+                data.analysis = Analysis::build(&data.tree);
+                data.cleanup = analysis::cleanup::suggestions(&data.tree);
+                data.generation += 1;
+                self.refresh_drives();
+            }
+            let msg = match error {
+                Some(e) => e,
+                None if emptied == 0 => "The Recycle Bin was not emptied.".to_owned(),
+                None => format!("Emptied the Recycle Bin, freed {}.", format::size(freed)),
+            };
+            self.notify(msg);
+        } else {
+            self.notify(error.unwrap_or_else(|| "Scan again to see the result.".to_owned()));
+        }
+    }
+
     fn request_delete(&mut self, ids: Vec<NodeId>, contents_only: bool) {
-        if self.delete_job.is_some() {
+        if self.delete_job.is_some() || self.bin_job.is_some() {
             self.notify("Another delete is still running. Wait until it has finished.");
             return;
         }
@@ -631,6 +711,7 @@ impl StorageScoutApp {
                         | UiAction::Reveal(_)
                         | UiAction::Delete(_)
                         | UiAction::DeleteContents(_)
+                        | UiAction::EmptyRecycleBin(_)
                 )
             {
                 self.notify("Demo mode: opening and deleting files is disabled.");
@@ -671,6 +752,7 @@ impl StorageScoutApp {
                 }
                 UiAction::Delete(ids) => self.request_delete(ids, false),
                 UiAction::DeleteContents(ids) => self.request_delete(ids, true),
+                UiAction::EmptyRecycleBin(ids) => self.empty_recycle_bins(ctx, ids),
                 UiAction::ShowInExplorer(id) => {
                     if let Some(d) = &self.data {
                         let target = if d.tree.get(id).is_dir {
